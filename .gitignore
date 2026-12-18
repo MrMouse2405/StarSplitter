@@ -1,0 +1,66 @@
+# Local IDE settings
+/.idea/
+/.vs/
+/companion/bin/
+/companion/obj/
+/companion/target/
+*.user
+*.suo
+
+# OBS dependencies and CMake FetchContent
+/.deps/
+/_deps/
+
+# CMake build trees and generated files
+/dist/
+/artifacts/
+/installer/Output/
+*.exe
+*.zip
+*.log
+*.tmp
+*.msi
+*.msix
+*.winmd
+*.xbf
+*.iobj
+*.ipdb
+*.res
+*.ilk
+*.tlog
+*.vcxproj*
+*.sln
+*.slnx
+/playlists.json
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+/build/
+/build_*/
+/build-*/
+/cmake-build-*/
+/out/
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/install_manifest.txt
+/compile_commands.json
+/cmake/.CMakeBuildNumber
+/CMakeUserPresets.json
+
+# Compiled plugin and debug artifacts
+*.obj
+*.o
+*.dll
+*.lib
+*.exp
+*.pdb
+*.so
+*.dylib
+*.a
+
+# OS metadata
+.DS_Store
+Thumbs.db
