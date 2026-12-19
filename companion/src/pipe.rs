@@ -42,6 +42,7 @@ pub struct State {
     pub active_list: String,
     pub active_set: String,
     pub playing: bool,
+    pub autoplay: bool,
     pub loading: bool,
     pub position: u32,
     pub duration: u32,

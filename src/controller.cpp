@@ -98,6 +98,8 @@ namespace {
         QJsonArray scannedLists;
         int scanTicks = 0;
         bool awaitingLibrary = false;
+        enum class StartMode { Queued, Explicit, Automatic };
+        StartMode afterLoad = StartMode::Queued;
         bool autoplay = false;
         QLocalServer server;
         QPointer<QLocalSocket> client;
@@ -127,7 +129,7 @@ namespace {
             }
             transport.source = nullptr;
             input.reset();
-            autoplay = false;
+            afterLoad = StartMode::Queued;
             error = message;
             transport.line1Peak = 0;
             transport.line2Peak = 0;
@@ -148,11 +150,11 @@ namespace {
             nextAfterLive.clear();
         }
 
-        void load(QString list, const QJsonObject &item, bool play) {
+        void load(QString list, const QJsonObject &item, StartMode mode = StartMode::Queued) {
             clearAudio();
             activeList = list;
             activeSet = item["id"].toString();
-            autoplay = play;
+            afterLoad = mode;
             pending = std::async(std::launch::async, [this, line1 = item["line1"].toString().toStdWString(),
                                                       line2 = item["line2"].toString().toStdWString()] {
                 Songs songs;
@@ -221,6 +223,7 @@ namespace {
             if (!client || awaitingLibrary)
                 return;
             send({{"type", "state"}, {"playing", opened}, {"loading", pending.valid()},
+                  {"autoplay", autoplay},
                   {"position", static_cast<int>(transport.position.load())},
                   {"duration", static_cast<int>(transport.songs.frames())}, {"error", error},
                   {"line1Frames", static_cast<int>(transport.songs.line1.size() / 2)},
@@ -325,7 +328,7 @@ namespace {
             library();
         }
 
-        void step(int delta) {
+        void step(int delta, StartMode mode = StartMode::Queued) {
             const int li = findId(lists, activeList);
             if (li < 0)
                 return;
@@ -333,7 +336,7 @@ namespace {
             const int index = findId(sets, activeSet);
             const int next = index < 0 ? findId(sets, nextAfterLive) : index + delta;
             if (next >= 0 && next < sets.size())
-                load(activeList, sets.at(next).toObject(), false);
+                load(activeList, sets.at(next).toObject(), mode);
         }
 
         void command(const QJsonObject &msg) {
@@ -343,7 +346,7 @@ namespace {
             const auto name = msg["name"].toString().trimmed().left(128);
             const int li = findId(lists, listId);
             // The controller, not the UI's last snapshot, owns the live guard.
-            if ((opened || autoplay) &&
+            if ((opened || afterLoad != StartMode::Queued) &&
                 (op == "select" || op == "next" || op == "previous" ||
                  (op == "deleteList" && listId == activeList) ||
                  ((op == "deleteSet" || op == "saveSet") && id == activeSet))) {
@@ -352,7 +355,11 @@ namespace {
             }
             if ((op == "play" || op == "next" || op == "previous") && !id.isEmpty() && id != activeSet)
                 return;
-            if (op == "refresh" && !opened) {
+            if (op == "autoplay" && msg["enabled"].isBool()) {
+                autoplay = msg["enabled"].toBool();
+                if (!autoplay && afterLoad == StartMode::Automatic)
+                    afterLoad = StartMode::Queued;
+            } else if (op == "refresh" && !opened) {
                 error.clear();
                 refreshOutputs();
                 library();
@@ -391,7 +398,7 @@ namespace {
                 } else if (op == "select" && i >= 0) {
                     if (id == activeSet && !msg["play"].toBool() && (pending.valid() || transport.songs.frames()))
                         return;
-                    load(listId, sets.at(i).toObject(), msg["play"].toBool());
+                    load(listId, sets.at(i).toObject(), msg["play"].toBool() ? StartMode::Explicit : StartMode::Queued);
                     return;
                 } else if (op == "saveSet" && !name.isEmpty() && (id.isEmpty() || i >= 0)) {
                     const QFileInfo a(msg["line1"].toString()), b(msg["line2"].toString());
@@ -409,7 +416,7 @@ namespace {
                         sets.replace(i, item);
                     if (activeSet.isEmpty() || (i >= 0 && activeSet == id &&
                         (old["line1"] != item["line1"] || old["line2"] != item["line2"])))
-                        load(listId, item, false);
+                        load(listId, item);
                 } else if (op == "deleteSet" && i >= 0) {
                     if (activeSet == id)
                         clearAudio();
@@ -432,12 +439,21 @@ namespace {
             }
         }
 
+    public:
+        void trackEnded() {
+            stop();
+            step(1, autoplay ? StartMode::Automatic : StartMode::Queued);
+        }
+
+    private:
         void tick() {
             checkFiles();
             if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 try {
                     transport.songs = pending.get();
-                    if (autoplay)
+                    const auto mode = afterLoad;
+                    afterLoad = StartMode::Queued;
+                    if (mode != StartMode::Queued)
                         start();
                 } catch (const std::exception &e) {
                     stop(QString::fromUtf8(e.what()));
@@ -445,9 +461,7 @@ namespace {
             }
             if (opened && checkRoutes()) {
                 if (transport.position >= transport.songs.frames()) {
-                    stop();
-                    // Cue the next set silently, even with the companion closed.
-                    step(1);
+                    trackEnded();
                 } else if (!ma_device_is_started(&device))
                     stop("Headphones disconnected.");
             }
@@ -554,6 +568,12 @@ namespace {
 QString splitter::pipeName() {
     return controller ? controller->name() : QString{};
 }
+
+#ifdef STARSPLITTER_TEST
+void splitter::simulateTrackEnd() {
+    controller->trackEnded();
+}
+#endif
 
 void splitter::installController(const QString &executable, const QString &settings) {
     controller = std::make_unique<Controller>(executable, settings);

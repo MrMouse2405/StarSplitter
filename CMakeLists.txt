@@ -68,5 +68,5 @@ install(FILES companion/COPYING companion/NOTICE.md DESTINATION "${PROJECT_NAME}
 
 add_executable(tone-test EXCLUDE_FROM_ALL tests/tone-test.cpp src/playback.cpp src/windows-decoder.cpp src/controller.cpp)
 target_include_directories(tone-test PRIVATE src)
-target_compile_definitions(tone-test PRIVATE NOMINMAX QT_NO_KEYWORDS)
+target_compile_definitions(tone-test PRIVATE NOMINMAX QT_NO_KEYWORDS STARSPLITTER_TEST)
 target_link_libraries(tone-test PRIVATE OBS::libobs OBS::obs-frontend-api Qt6::Network miniaudio mfplat mfreadwrite mfuuid)

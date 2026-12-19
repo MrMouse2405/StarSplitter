@@ -59,9 +59,11 @@ are available.
 Use **+** beside Playlists to create a named list. Right-click a playlist or use
 its vertical three-dot menu to rename or delete it. Each set stores a pair of
 file paths, not copies of the audio. Use the same gestures on a set to edit, remove or
-move it up or down. When a set ends, OBS cues the next set at 0:00 and waits
-for **Play**, even if the companion is closed. The final set stays finished.
-Previous and Next also cue silently. While playing, row clicks and double-clicks
+move it up or down. By default, OBS queues the next set at 0:00 and waits
+for **Play**. Click **Autoplay Off** beside **Lyrics** to play the next set
+automatically. Click **Autoplay On** to disable it. This setting lasts until
+OBS exits, even if you close the companion. Playback stops after the last set.
+Previous and Next always queue silently. While playing, row clicks and double-clicks
 cannot switch sets, and OBS blocks edits or deletion of the live set.
 
 If either audio file is moved or deleted, StarSplitter removes the set from

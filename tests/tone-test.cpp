@@ -162,12 +162,13 @@ int main(int argc, char **argv)
 		}
 		const auto loaded = read("state", 1);
 		const auto active = loaded["activeSet"].toString();
-		if (active.isEmpty() || loaded["duration"].toInt() != 3 * rate)
+		if (active.isEmpty() || loaded["duration"].toInt() != 3 * rate || loaded["autoplay"].toBool(true))
 			return 11;
 		request({{"op", "move"}, {"id", active}, {"delta", 1}});
 		if (read()["lists"].toArray().at(1).toObject()["sets"].toArray().at(1).toObject()["id"] != active)
 			return 12;
 		request({{"op", "seek"}, {"id", active}, {"frame", 96137}});
+		request({{"op", "autoplay"}, {"enabled", true}});
 		request({{"op", "refresh"}});
 		if (read().isEmpty())
 			return 13;
@@ -177,7 +178,8 @@ int main(int argc, char **argv)
 		if (read().isEmpty())
 			return 14;
 		const auto restored = read("state");
-		if (restored["position"].toInt() != 96137 || restored["activeSet"] != active)
+		if (restored["position"].toInt() != 96137 || restored["activeSet"] != active ||
+		    !restored["autoplay"].toBool() || restored["playing"].toBool())
 			return 15;
 		request({{"op", "previous"}, {"id", active}});
 		const auto previous = read("state", 1);
@@ -189,11 +191,33 @@ int main(int argc, char **argv)
 		if (cued["activeSet"] != active || cued["playing"].toBool() || cued["position"].toInt() != 0 ||
 		    !cued["error"].toString().isEmpty())
 			return 17;
+		// No endpoint is selected: only an actual start attempt triggers the routing guard.
+		request({{"op", "previous"}, {"id", active}});
+		if (read("state", 1)["activeSet"] != previous["activeSet"])
+			return 24;
+		simulateTrackEnd();
+		const auto advanced = read("state", 1);
+		if (advanced["activeSet"] != active || advanced["error"] != "Select a headphone device first.")
+			return 25;
+		request({{"op", "autoplay"}, {"enabled", false}});
+		request({{"op", "previous"}, {"id", active}});
+		read("state", 1);
+		if (read("state", 1)["activeSet"] != previous["activeSet"])
+			return 26;
+		simulateTrackEnd();
+		const auto silent = read("state", 1);
+		if (silent["activeSet"] != active || silent["playing"].toBool() || !silent["error"].toString().isEmpty())
+			return 27;
+		request({{"op", "autoplay"}, {"enabled", true}});
+		if (!read("state")["autoplay"].toBool())
+			return 28;
 		socket.abort();
 		shutdownController();
 		installController({}, path);
 		socket.connectToServer(pipeName());
 		const auto saved = read()["lists"].toArray().at(1).toObject();
+		if (read("state")["autoplay"].toBool(true))
+			return 23;
 		if (saved["name"] != "Encore" || saved["sets"].toArray().at(0).toObject()["name"] != "Second" ||
 		    saved["sets"].toArray().at(0).toObject()["lyrics"] != files + "/demo.lrc")
 			return 9;

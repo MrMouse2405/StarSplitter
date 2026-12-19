@@ -857,6 +857,21 @@ impl Render for Player {
                 )
             })
             .child(
+                Button::new("autoplay")
+                    .small()
+                    .when(self.state.autoplay, |button| button.primary())
+                    .when(!self.state.autoplay, |button| button.outline())
+                    .label(if self.state.autoplay {
+                        "Autoplay On"
+                    } else {
+                        "Autoplay Off"
+                    })
+                    .tooltip("Automatically play the next set when the current one ends")
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.send(json!({"op":"autoplay","enabled":!this.state.autoplay}));
+                    })),
+            )
+            .child(
                 Button::new("lyrics")
                     .ghost()
                     .small()
