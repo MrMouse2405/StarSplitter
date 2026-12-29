@@ -1,12 +1,15 @@
 use crate::pipe::{Commands, Track};
+use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{
-    WindowExt,
-    button::Button,
+    ActiveTheme, IconName, WindowExt,
+    button::{Button, ButtonVariant, ButtonVariants},
     dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputState},
+    menu::{ContextMenuExt, PopupMenuItem},
     notification::Notification,
+    tooltip::Tooltip,
     v_flex,
 };
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle};
@@ -26,45 +29,113 @@ impl HasWindowHandle for PickerOwner<'_> {
     }
 }
 
-fn file_input(idx: usize, field: &Entity<InputState>) -> Div {
-    let label = [
-        "Line 1 for OBS",
-        "Line 2 for Headphones",
-        "Lyrics (Optional)",
-    ][idx];
-    let input = Input::new(field);
-    let field = field.clone();
+pub fn filename(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or_default()
+}
+
+fn file_input(idx: usize, lyrics: bool, field: &Entity<String>, cx: &App) -> Div {
+    let label = if lyrics {
+        "Lyrics".to_owned()
+    } else {
+        format!("Line {}", idx + 1)
+    };
+    let route = match idx {
+        0 => "OBS".to_owned(),
+        1 => "Output 1 · Headphones".to_owned(),
+        _ if lyrics => "LRC or Enhanced LRC".to_owned(),
+        _ => format!("Output {idx}"),
+    };
+    let title = format!("{label} · {route}");
+    let name = filename(field.read(cx)).to_owned();
+    let selected = !name.is_empty();
+    let clear = field.clone();
+    let field = field.downgrade();
     let browse = Button::new(("browse", idx))
-        .label("Browse")
+        .w(px(110.))
+        .when(selected, |b| b.primary())
+        .when(!selected, |b| b.icon(IconName::FolderOpen))
+        .label(if selected { "Change" } else { "Browse" })
         .on_click(move |_, window, cx| {
             // A synchronous Windows picker pumps messages while GPUI is still
             // handling the click, re-entering its already borrowed app context.
             let picker = rfd::AsyncFileDialog::new()
                 .set_parent(&PickerOwner(window))
-                .set_title(label);
-            let picker = if idx == 2 {
+                .set_title(&title);
+            let picker = if lyrics {
                 picker.add_filter("LRC or Enhanced LRC", &["lrc", "elrc"])
             } else {
                 picker.add_filter("Audio", &["wav", "mp3", "flac", "m4a", "aac", "wma"])
             };
-            let field = field.downgrade();
+            let field = field.clone();
             window
                 .spawn(cx, async move |cx| {
                     if let Some(file) = picker.pick_file().await {
                         let path = file.path().to_string_lossy().into_owned();
-                        let _ = field.update_in(cx, |input, window, cx| {
-                            input.set_value(path, window, cx);
+                        let _ = field.update_in(cx, |value, window, _| {
+                            *value = path;
+                            window.refresh();
                         });
                     }
                 })
                 .detach();
         });
-    v_flex().gap_1().child(label).child(
-        h_flex()
-            .gap_2()
-            .child(div().flex_1().min_w_0().child(input))
-            .child(browse),
-    )
+    h_flex()
+        .flex_shrink_0()
+        .h(px(60.))
+        .px_3()
+        .gap_3()
+        .bg(cx.theme().popover)
+        .rounded(px(10.))
+        .child(
+            v_flex()
+                .w(px(154.))
+                .flex_shrink_0()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(route),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(if selected {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(if selected {
+                    name.clone()
+                } else {
+                    "No file selected".into()
+                })
+                .id(("filename", idx))
+                .when(selected, |r| {
+                    r.tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
+                })
+                .map(|r| {
+                    if selected && idx >= 2 {
+                        r.context_menu(move |menu, _, _| {
+                            let clear = clear.clone();
+                            menu.item(PopupMenuItem::new("Remove file").on_click(
+                                move |_, w, cx| {
+                                    clear.update(cx, |value, _| value.clear());
+                                    w.refresh();
+                                },
+                            ))
+                        })
+                        .into_any_element()
+                    } else {
+                        r.into_any_element()
+                    }
+                }),
+        )
+        .child(browse)
 }
 
 pub fn edit(
@@ -76,46 +147,52 @@ pub fn edit(
     cx: &mut App,
 ) {
     let title = match &track {
-        Some(t) if t.id.is_empty() => "Add Set",
+        Some(t) if t.id.is_empty() => "New Set",
         Some(_) => "Edit Set",
         None if list.is_empty() => "New Playlist",
         None => "Rename Playlist",
     };
     let input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("Name")
+            .placeholder(if track.is_some() {
+                "Enter a set name"
+            } else {
+                "Playlist name"
+            })
             .default_value(name)
     });
     let files = track.map(|t| {
         (
             t.id,
-            [t.line1, t.line2, t.lyrics]
+            [t.line1, t.line2]
                 .into_iter()
-                .enumerate()
-                .map(|(i, path)| {
-                    cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .default_value(path)
-                            .placeholder(if i == 2 {
-                                "Choose an LRC file"
-                            } else {
-                                "Choose an audio file"
-                            })
-                    })
-                })
+                .chain(t.extra)
+                .chain([t.lyrics])
+                .map(|path| cx.new(|_| path))
                 .collect::<Vec<_>>(),
         )
     });
     let focus = input.clone();
-    window.open_dialog(cx,move |dialog,_,_|{
-        let mut form=v_flex().gap_3().child(Input::new(&input));
+    window.open_dialog(cx,move |dialog,w,cx|{
+        let mut form=v_flex().id("set-fields").max_h(w.viewport_size().height*0.82-px(144.)).overflow_y_scroll().gap_2();
+        if files.is_some(){
+            form=form.child(div().font_weight(FontWeight::MEDIUM).child("Set name"));
+        }
+        form=form.child(div().flex_shrink_0().child(Input::new(&input)));
         if let Some((_,paths))=&files{
             for (idx,path) in paths.iter().enumerate(){
-                form=form.child(file_input(idx,path));
+                if idx==0 || idx==2{
+                    form=form.child(div().mt_2().flex_shrink_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().primary).child(if idx==0{"Required audio"}else{"Optional files"}));
+                }
+                form=form.child(file_input(idx,idx+1==paths.len(),path,cx));
             }
         }
         let (tx,list,input,files)=(tx.clone(),list.clone(),input.clone(),files.clone());
-        dialog.title(title).confirm().button_props(DialogButtonProps::default().ok_text("Save")).child(form)
+        let dialog=if files.is_some(){dialog.width(px(608.)).margin_top(w.viewport_size().height*0.08)}else{dialog};
+        let save=if files.is_some(){"Save Set"}else{"Save"};
+        dialog.title(div().text_size(px(22.)).font_weight(FontWeight::MEDIUM).child(title)).confirm()
+            .button_props(DialogButtonProps::default().ok_text(save)).child(form)
             .on_ok(move|_,window,cx|{
                 let name=input.read(cx).value().trim().to_string();
                 if name.is_empty() || name.chars().count()>128 {
@@ -123,7 +200,8 @@ pub fn edit(
                     return false
                 }
                 let cmd=if let Some((id,paths))=&files{
-                    let [a,b,lyrics]=[0,1,2].map(|i|paths[i].read(cx).value().trim().to_string());
+                    let values=paths.iter().map(|p|p.read(cx).clone()).collect::<Vec<_>>();
+                    let [a,b,extra @ ..,lyrics]=values.as_slice() else{return false};
                     if a.eq_ignore_ascii_case(&b)|| ![&a,&b].iter().all(|p|std::path::Path::new(p).is_file()){
                         window.push_notification(Notification::warning("Choose two different, accessible audio files."),cx);
                         return false
@@ -132,7 +210,11 @@ pub fn edit(
                         window.push_notification(Notification::warning("Choose an accessible lyrics file or clear the field."),cx);
                         return false
                     }
-                    json!({"op":"saveSet","playlist":list,"id":id,"name":name,"line1":a,"line2":b,"lyrics":lyrics})
+                    if let Some(i)=extra.iter().position(|c|!c.is_empty() && !std::path::Path::new(c).is_file()){
+                        window.push_notification(Notification::warning(format!("Choose an accessible Line {} file or clear the field.",i+3)),cx);
+                        return false
+                    }
+                    json!({"op":"saveSet","playlist":list,"id":id,"name":name,"line1":a,"line2":b,"extra":extra,"lyrics":lyrics})
                 }else{
                     json!({"op":if list.is_empty(){"addList"}else{"renameList"},"playlist":list,"name":name})
                 };
@@ -150,10 +232,31 @@ pub fn remove(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (title, op) = if id.is_some() {
-        ("Remove Set?", "deleteSet")
-    } else {
-        ("Delete Playlist?", "deleteList")
+    let (title, op, confirm, message) = match (id.is_some(), list.as_str()) {
+        (false, _) => (
+            "Delete playlist?",
+            "deleteList",
+            "Delete Playlist",
+            format!(
+                "“{name}” and its custom order and gain settings will be deleted. All sets stay in the Masterlist."
+            ),
+        ),
+        (true, "master") => (
+            "Delete set everywhere?",
+            "deleteSet",
+            "Delete Everywhere",
+            format!(
+                "“{name}” will be removed from the Masterlist and every playlist. Audio and lyrics files stay on disk."
+            ),
+        ),
+        _ => (
+            "Remove set from this playlist?",
+            "deleteSet",
+            "Remove from Playlist",
+            format!(
+                "“{name}” will lose its position and gain settings in this playlist only. The Masterlist and other playlists keep the set."
+            ),
+        ),
     };
     window.open_dialog(cx, move |dialog, _, _| {
         let cmd = json!({"op":op,"playlist":list,"id":id});
@@ -161,14 +264,12 @@ pub fn remove(
         dialog
             .title(title)
             .confirm()
-            .button_props(DialogButtonProps::default().ok_text(if id.is_some() {
-                "Remove"
-            } else {
-                "Delete"
-            }))
-            .child(format!(
-                "Remove “{name}”? Your audio files will stay on disk."
-            ))
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(confirm)
+                    .ok_variant(ButtonVariant::Danger),
+            )
+            .child(message.clone())
             .on_ok(move |_, _, _| tx.send(cmd.clone()).is_ok())
     });
 }

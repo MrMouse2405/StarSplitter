@@ -1,4 +1,5 @@
 #include "playback.hpp"
+#include "balance.hpp"
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -129,13 +130,14 @@ int main(int argc, char **argv)
 		const auto path = dir.filePath("playlists.json");
 		installController({}, path);
 		QLocalSocket socket;
-		auto read = [&](const char *type = "library", int minDuration = 0) {
+		auto read = [&](const char *type = "library", int minDuration = 0, const QString &expectedSet = QString{}) {
 			const auto end = std::chrono::steady_clock::now() + 3s;
 			while (std::chrono::steady_clock::now() < end) {
 				QCoreApplication::processEvents();
 				while (socket.canReadLine()) {
 					auto data = QJsonDocument::fromJson(socket.readLine()).object();
-					if (data["type"] == type && data["duration"].toInt() >= minDuration)
+					if (data["type"] == type && data["duration"].toInt() >= minDuration &&
+					    (expectedSet.isEmpty() || data["activeSet"] == expectedSet))
 						return data;
 				}
 				std::this_thread::sleep_for(1ms);
@@ -143,7 +145,7 @@ int main(int argc, char **argv)
 			return QJsonObject{};
 		};
 		socket.connectToServer(pipeName());
-		if (const auto library = read(); library["devices"].toArray().isEmpty())
+		if (const auto library = read(); library["devices"].toArray().isEmpty() || !library["outputs"].toArray().isEmpty())
 			return 6;
 		socket.write("{\"op\":\"addList\",\"name\":\"Encore\"}\n");
 		const auto playlists = read()["lists"].toArray();
@@ -183,11 +185,11 @@ int main(int argc, char **argv)
 			return 15;
 		request({{"op", "previous"}, {"id", active}});
 		const auto previous = read("state", 1);
-		if (previous.isEmpty() || previous["activeSet"] == active || previous["playing"].toBool() ||
+		if (previous.isEmpty() || previous["activeList"] != playlist || previous["activeSet"] == active || previous["playing"].toBool() ||
 		    previous["position"].toInt() != 0 || !previous["error"].toString().isEmpty())
 			return 16;
 		request({{"op", "next"}, {"id", previous["activeSet"]}});
-		const auto cued = read("state", 1);
+		const auto cued = read("state", 1, active);
 		if (cued["activeSet"] != active || cued["playing"].toBool() || cued["position"].toInt() != 0 ||
 		    !cued["error"].toString().isEmpty())
 			return 17;
@@ -243,9 +245,104 @@ int main(int argc, char **argv)
 		const auto restarted = read();
 		if (restarted["removed"].toInt() != 0 || restarted["lists"].toArray().at(1).toObject() != saved)
 			return 22;
+		const auto master = restarted["lists"].toArray().first().toObject();
+		if (master["id"] != "master" || master["sets"].toArray().size() != 2)
+			return 29;
+		request({{"op", "gain"}, {"line", 0}, {"db", -7.5}, {"id", active}});
+		const auto trimmed = read()["lists"].toArray();
+		if (trimmed.at(0) != master || trimmed.at(1).toObject()["sets"].toArray().at(1)
+		    .toObject()["gains"].toArray().at(0).toDouble() != -7.5)
+			return 30;
+		request({{"op", "balance"}, {"mode", "auto"}, {"lines", 3}});
+		const auto balanced = read()["lists"].toArray();
+		const auto gains = balanced.at(1).toObject()["sets"].toArray().at(1).toObject()["gains"].toArray();
+		if (balanced.at(0) != master || gains.size() != 2 || std::abs(gains.at(0).toDouble() + 1.) > 0.15 ||
+		    std::abs(gains.at(1).toDouble() + 1.) > 0.15)
+			return 31;
+		request({{"op", "deleteSet"}, {"id", active}});
+		const auto detached = read()["lists"].toArray();
+		if (detached.at(0) != master || detached.at(1).toObject()["sets"].toArray().size() != 1)
+			return 32;
+		request({{"op", "include"}, {"id", active}});
+		if (read()["lists"].toArray().at(1).toObject()["sets"].toArray().size() != 2)
+			return 33;
+		request({{"op","addLine"}});
+		if (read()["outputs"].toArray().size() != 1)
+			return 47;
+		request({{"op","removeLine"}});
+		if (read()["outputs"].toArray() != QJsonArray{})
+			return 48;
+		request({{"op","addLine"}});
+		if (read()["outputs"].toArray().size() != 1)
+			return 49;
+		request({{"op","saveSet"}, {"id",active}, {"name","Shared"}, {"line1",files+"/test-line1.wav"},
+			 {"line2",files+"/test-line2.wav"}, {"line3",files+"/test-line1.wav"}});
+		const auto edited = read()["lists"].toArray().first().toObject()["sets"].toArray().first().toObject();
+		if (edited["name"] != "Shared" || !edited["gains"].isArray() || read("state", 1)["extraFrames"].toArray().at(0).toInt() != 3 * rate)
+			return 34;
+		request({{"op","addLine"}});
+		const auto expanded = read();
+		if (expanded["outputs"].toArray().size() != 2 ||
+		    expanded["lists"].toArray().first().toObject()["sets"].toArray().size() != 2)
+			return 35;
+		request({{"op","saveSet"}, {"id",active}, {"name","Shared"}, {"line1",files+"/test-line1.wav"},
+			 {"line2",files+"/test-line2.wav"}, {"extra", QJsonArray{"", files+"/test-line2.wav"}}});
+		if (read().isEmpty() || read("state", 1)["extraFrames"].toArray() != QJsonArray{0, int(3 * rate)})
+			return 36;
+		request({{"op", "balance"}, {"mode", "auto"}, {"lines", 8}});
+		const auto fourth = read()["lists"].toArray().at(1).toObject()["sets"].toArray().at(1).toObject();
+		if (std::abs(fourth["gains"].toArray().at(3).toDouble() + 1.) > 0.15)
+			return 37;
 		socket.abort();
 		shutdownController();
-		printf("Named pipe, reordering, reconnect and permanent removal of missing sets OK\n");
+		installController({}, path);
+		socket.connectToServer(pipeName());
+		const auto reopened = read();
+		if (reopened["outputs"].toArray().size() != 2 ||
+		    reopened["lists"].toArray().at(1).toObject()["sets"].toArray().at(1) != fourth)
+			return 38;
+		const auto cached = reopened["graphs"].toObject().value(fourth["line2"].toString()).toArray();
+		if (cached.size() != 48 || std::abs(cached.first().toDouble() - 0.2) > 0.001)
+			return 44;
+		request({{"op","balance"},{"mode","measure"},{"lines",3}});
+		for (int i = 0; i < 4; ++i) {
+			const auto result = read("analysis");
+			if (result["line"].toInt(-1) != i % 2 || result["peaks"].toArray().size() != 48)
+				return 45;
+		}
+		request({{"op","refresh"}});
+		if (read()["lists"] != reopened["lists"])
+			return 46;
+		request({{"op","balance"},{"mode","measure"},{"lines",8},{"id",active}});
+		const auto graph = read("analysis");
+		if (graph["id"] != active || graph["line"].toInt() != 3 || graph["peaks"].toArray().size()!=48 ||
+		    std::abs(graph["peaks"].toArray().first().toDouble()-0.2)>0.001)
+			return 39;
+		request({{"op","gain"},{"line",0},{"db",-9.0},{"id",active}});
+		const auto before = read()["lists"].toArray().at(1).toObject()["sets"].toArray();
+		request({{"op","balance"},{"mode","auto"},{"lines",1},{"id",active}});
+		const auto after = read()["lists"].toArray().at(1).toObject()["sets"].toArray();
+		if (before.size()!=2 || after.size()!=2 || before.first()!=after.first() || before.last()==after.last())
+			return 40;
+		request({{"op", "saveSet"}, {"name", "Third"}, {"line1", files + "/test-line1.wav"},
+		         {"line2", files + "/test-line2.wav"}});
+		const auto original = read()["lists"].toArray();
+		const auto rows = original.at(1).toObject()["sets"].toArray();
+		if (rows.size() != 3)
+			return 41;
+		const auto firstId = rows.first().toObject()["id"].toString();
+		const auto lastId = rows.last().toObject()["id"].toString();
+		request({{"op", "move"}, {"id", firstId}, {"target", lastId}});
+		const auto moved = read()["lists"].toArray();
+		if (moved.first() != original.first() || moved.at(1).toObject()["sets"].toArray() !=
+		    QJsonArray{rows.at(1), rows.at(2), rows.at(0)})
+			return 42;
+		request({{"op", "move"}, {"id", firstId}, {"target", active}});
+		if (read()["lists"].toArray() != original)
+			return 43;
+		socket.abort();
+		shutdownController();
+		printf("Masterlist, membership, drag reorder, trims, auto-balance, Line 3 and missing files OK\n");
 	}
 	auto *source = obs_source_create(sourceId, "Tone test", nullptr, nullptr);
 	obs_source_set_audio_mixers(source, 0x3f);
@@ -282,6 +379,39 @@ int main(int argc, char **argv)
 		printf("Frame %zu: source and headphones %s\n", start, ok ? "aligned" : "FAILED");
 	}
 	obs_source_remove_audio_capture_callback(source, captureSource, nullptr);
+	{
+		std::vector<float> passages(rate * 2 * 9, 0.f);
+		std::fill_n(passages.begin(), rate * 2 * 3, 0.5f);
+		std::fill_n(passages.begin() + rate * 2 * 6, rate * 2 * 3, 0.02f);
+		const auto loud = analyze(passages, true, false, 0.);
+		const auto quiet = analyze(passages, true, true, 0.);
+		PreviewTransport solo;
+		solo.clip = passages;
+		solo.gain = amplitude(12.);
+		float preview[4]{};
+		solo.render(preview, 2);
+		ok &= solo.cursor == 2 && preview[0] == 1.f && solo.peak.exchange(0) == 1.f;
+		solo.paused = true;
+		solo.render(preview, 2);
+		ok &= solo.cursor == 2 && preview[0] == 0.f && solo.peak == 0.f;
+		solo.cursor = solo.frames() - 1;
+		solo.gain = 0.5f;
+		solo.paused = false;
+		solo.render(preview, 2);
+		ok &= solo.cursor == solo.frames() && preview[1] == 0.01f && preview[2] == 0.f && solo.peak == 0.01f;
+		ok &= loud.peaks.front()==0.5f && loud.peaks[24]==0.f && loud.peaks.back()==0.02f;
+		ok &= loud.clip.size() == 6 * rate && quiet.clip.size() == 6 * rate &&
+		      loud.clip[2000] == 0.5f && quiet.clip[2000] == 0.02f;
+		transport.songs.extra[0] = {0.8f, -0.8f, 0.4f, -0.4f};
+		transport.songs.extra[1] = {0.6f, -0.6f, 0.3f, -0.3f};
+		transport.position = 2;
+		transport.gains[2] = 0.5f;
+		float extra[6]{};
+		transport.renderSecondary(0, extra, 3);
+		ok &= extra[0] == 0.4f && extra[3] == -0.2f && extra[4] == 0 && transport.position == 2;
+		transport.renderSecondary(1, extra, 3);
+		ok &= extra[0] == 0.6f && extra[3] == -0.3f && extra[4] == 0 && transport.position == 2;
+	}
 	std::this_thread::sleep_for(300ms);
 	for (size_t i = 0; i < tracks.size(); ++i) {
 		audio_output_disconnect(obs_get_audio(), i, capture, nullptr);

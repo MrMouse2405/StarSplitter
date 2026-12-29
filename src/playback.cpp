@@ -44,11 +44,15 @@ namespace splitter {
     }
 
     size_t Songs::frames() const {
-        return std::min(line1.size(), line2.size()) / 2;
+        auto shortest = std::min(line1.size(), line2.size());
+        for (const auto &samples : extra)
+            if (!samples.empty())
+                shortest = std::min(shortest, samples.size());
+        return shortest / 2;
     }
 
     // Decode once off the audio thread. Seeking then uses exact PCM offsets, even for MP3.
-    static void decode(const std::wstring &path, std::vector<float> &samples, const std::atomic_bool &cancel) {
+    void decode(const std::wstring &path, std::vector<float> &samples, const std::atomic_bool &cancel) {
         const auto dot = path.rfind(L'.');
         if (dot != std::wstring::npos) {
             const auto *ext = path.c_str() + dot;
@@ -96,6 +100,26 @@ namespace splitter {
         while (previous < peak && !meter.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {}
     }
 
+    static void scale(const float *in, float *out, size_t count, float gain) {
+        for (size_t i = 0; i < count; ++i)
+            out[i] = std::clamp(in[i] * gain, -1.f, 1.f);
+    }
+
+    void Transport::renderSecondary(int index, float *buffer, uint32_t frames) {
+        std::fill_n(buffer, frames * 2, 0.f);
+        const auto cursor = position.load();
+        auto &pos = secondaryPosition[index];
+        // Follow the primary WASAPI clock and correct drift between hardware clocks.
+        if (cursor <= pos || songs.extra[index].empty())
+            return;
+        if (cursor > pos + frames + rate / 50)
+            pos = cursor - frames;
+        const auto count = std::min<size_t>(frames, cursor - pos);
+        scale(songs.extra[index].data() + 2 * pos, buffer, count * 2, gains[index + 2]);
+        measure(extraPeaks[index], buffer, count * 2);
+        pos += count;
+    }
+
     void Transport::render(float *headphones, uint32_t frames) {
         const auto start = position.load();
         const auto count = std::min<size_t>(frames, songs.frames() - start);
@@ -104,16 +128,23 @@ namespace splitter {
             monitoring(source))
             return;
 
+        const auto *broadcast = songs.line1.data() + start * 2;
+        const float gain = gains[0];
+        if (gain != 1.f) {
+            // OBS consumes its input synchronously; reuse the callback's scratch space.
+            scale(broadcast, headphones, 2 * count, gain);
+            broadcast = headphones;
+        }
         obs_source_audio audio{};
-        audio.data[0] = reinterpret_cast<const uint8_t *>(songs.line1.data() + start * 2);
+        audio.data[0] = reinterpret_cast<const uint8_t *>(broadcast);
         audio.frames = static_cast<uint32_t>(count);
         audio.speakers = SPEAKERS_STEREO;
         audio.format = AUDIO_FORMAT_FLOAT;
         audio.samples_per_sec = rate;
         audio.timestamp = os_gettime_ns();
         obs_source_output_audio(source, &audio);
-        std::copy_n(songs.line2.data() + start * 2, count * 2, headphones);
-        measure(line1Peak, songs.line1.data() + start * 2, count * 2);
+        measure(line1Peak, broadcast, count * 2);
+        scale(songs.line2.data() + start * 2, headphones, count * 2, gains[1]);
         measure(line2Peak, headphones, count * 2);
         position.store(start + count);
     }

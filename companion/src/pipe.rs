@@ -14,7 +14,16 @@ pub struct Track {
     pub line1: String,
     pub line2: String,
     #[serde(default)]
+    pub extra: Vec<String>,
+    #[serde(default)]
+    pub gains: Vec<f32>,
+    #[serde(default)]
     pub lyrics: String,
+}
+impl Track {
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        [&self.line1, &self.line2].into_iter().chain(&self.extra)
+    }
 }
 #[derive(Clone, Deserialize, Default)]
 pub struct Playlist {
@@ -29,12 +38,38 @@ pub struct Device {
 }
 #[derive(Deserialize, Default)]
 pub struct Library {
+    pub graphs: Option<std::collections::HashMap<String, Vec<f32>>>,
     pub lists: Vec<Playlist>,
     pub devices: Vec<Device>,
     pub endpoint: String,
     #[serde(default)]
+    pub outputs: Vec<String>,
+    #[serde(default, rename = "maxLines")]
+    pub max_lines: usize,
+    #[serde(default)]
     pub removed: usize,
     pub live: Option<Track>,
+}
+#[derive(Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct BalanceJob {
+    pub mode: String,
+    pub playlist: String,
+    pub id: String,
+    pub line: usize,
+    pub output: usize,
+    pub position: u32,
+    pub duration: u32,
+    pub paused: bool,
+    pub peak: f32,
+}
+impl BalanceJob {
+    pub fn preview(&self) -> bool {
+        matches!(self.mode.as_str(), "test" | "loud" | "quiet")
+    }
+    pub fn control(&self, op: &str, frame: u32) -> Value {
+        serde_json::json!({"op":op,"playlist":self.playlist,"id":self.id,"line":self.line,"frame":frame})
+    }
 }
 #[derive(Deserialize, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -43,20 +78,30 @@ pub struct State {
     pub active_set: String,
     pub playing: bool,
     pub autoplay: bool,
+    pub balance: String,
+    pub balance_job: BalanceJob,
     pub loading: bool,
     pub position: u32,
     pub duration: u32,
     pub line1_frames: u32,
     pub line2_frames: u32,
+    pub extra_frames: Vec<u32>,
     pub line1_peak: f32,
     pub line2_peak: f32,
+    pub extra_peaks: Vec<f32>,
     pub error: String,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {
+    Balanced,
     Library(Library),
     State(State),
+    Analysis {
+        id: String,
+        line: usize,
+        peaks: Vec<f32>,
+    },
     Activate,
 }
 

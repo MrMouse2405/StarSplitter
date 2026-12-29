@@ -24,10 +24,18 @@ struct Player {
     search: Entity<InputState>,
     seek: Entity<SliderState>,
     metadata: HashMap<String, media::Metadata>,
-    levels: [[f32; 24]; 2],
+    levels: Vec<[f32; 24]>,
+    membership: HashMap<String, std::collections::HashSet<String>>,
     first: bool,
-    queue_open: Option<bool>,
-    sidebar_open: bool,
+    balancing: bool,
+    table_scroll: ScrollHandle,
+    master_scroll: ScrollHandle,
+    scroll_context: (String, bool),
+    balance_lines: usize,
+    test_output: usize,
+    graphs: HashMap<String, Vec<f32>>,
+    trims: HashMap<String, Entity<SliderState>>,
+    trim_tasks: HashMap<String, Task<()>>,
     seek_task: Option<Task<()>>,
     lyrics_open: bool,
     lyrics_source: (String, String),
@@ -52,11 +60,18 @@ impl Player {
             .detach();
         let seek = cx.new(|_| SliderState::new().max(1.).step(0.0001));
         cx.subscribe(&seek, |this, _, SliderEvent::Change(value), cx| {
-            if this.state.duration == 0 {
+            let job = &this.state.balance_job;
+            let cmd = if job.duration > 0 {
+                job.control(
+                    "previewSeek",
+                    (value.start() * job.duration as f32).round() as u32,
+                )
+            } else if this.state.duration > 0 && this.state.balance.is_empty() {
+                let frame = (value.start() * this.state.duration as f32).round() as u32;
+                json!({"op":"seek","id":this.state.active_set,"frame":frame})
+            } else {
                 return;
-            }
-            let frame = (value.start() * this.state.duration as f32).round() as u32;
-            let cmd = json!({"op":"seek","id":this.state.active_set,"frame":frame});
+            };
             // Coalesce drag events: the audio engine reopens WASAPI on seek.
             this.seek_task = Some(cx.spawn(async move |this, cx| {
                 Timer::after(std::time::Duration::from_millis(90)).await;
@@ -87,10 +102,18 @@ impl Player {
             state: State::default(),
             list: String::new(),
             metadata: HashMap::new(),
-            levels: [[0.; 24]; 2],
+            levels: vec![[0.; 24]; 2],
+            membership: HashMap::new(),
             first: true,
-            queue_open: None,
-            sidebar_open: true,
+            balancing: false,
+            table_scroll: ScrollHandle::new(),
+            master_scroll: ScrollHandle::new(),
+            scroll_context: Default::default(),
+            balance_lines: 0,
+            test_output: 1,
+            graphs: HashMap::new(),
+            trims: HashMap::new(),
+            trim_tasks: HashMap::new(),
             seek_task: None,
             lyrics_open: false,
             lyrics_source: Default::default(),
@@ -116,7 +139,10 @@ impl Player {
     fn cue(&self, list: &str, id: &str) {
         if !self.state.playing
             && !self.state.loading
-            && (id != self.state.active_set || self.state.duration == 0)
+            && self.state.balance.is_empty()
+            && (list != self.state.active_list
+                || id != self.state.active_set
+                || self.state.duration == 0)
         {
             self.send(json!({"op":"select","playlist":list,"id":id,"play":false}));
         }
@@ -191,15 +217,46 @@ impl Player {
         }
         let a = self.metadata.get(&t.line1)?.duration?;
         let b = self.metadata.get(&t.line2)?.duration?;
-        Some(a.min(b))
+        t.extra
+            .iter()
+            .filter(|p| !p.is_empty())
+            .try_fold(a.min(b), |d, p| {
+                Some(d.min(self.metadata.get(p)?.duration?))
+            })
     }
     fn receive(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
         match event {
+            Event::Balanced => w.push_notification(
+                Notification::success("Balance saved for this playlist."),
+                cx,
+            ),
+            Event::Analysis { id, line, peaks } => {
+                if let Some(path) = self
+                    .library
+                    .lists
+                    .first()
+                    .and_then(|l| l.sets.iter().find(|t| t.id == id))
+                    .and_then(|t| t.paths().nth(line))
+                {
+                    self.graphs.insert(path.clone(), peaks);
+                }
+            }
             Event::Activate => {
                 w.activate_window();
                 cx.activate(true);
             }
-            Event::Library(data) => {
+            Event::Library(mut data) => {
+                let count = data.outputs.len();
+                if let Some(graphs) = data.graphs.take() {
+                    self.graphs = graphs;
+                }
+                if self.test_output > count + 1 {
+                    self.test_output = 1;
+                }
+                for t in data.lists.iter_mut().flat_map(|l| &mut l.sets) {
+                    t.extra.resize(count, String::new());
+                }
+                self.balance_lines &= (1 << (count + 2)) - 1;
                 let removed = data.removed;
                 if removed > 0 {
                     let message = if removed == 1 {
@@ -218,6 +275,11 @@ impl Player {
                     self.list = data.lists.last().unwrap().id.clone();
                     self.search.update(cx, |s, cx| s.set_value("", w, cx));
                 }
+                self.membership = data
+                    .lists
+                    .iter()
+                    .map(|l| (l.id.clone(), l.sets.iter().map(|t| t.id.clone()).collect()))
+                    .collect();
                 self.library = data;
                 self.sync_lyrics(cx);
                 if self.current().is_none() {
@@ -233,9 +295,11 @@ impl Player {
                     .lists
                     .iter()
                     .flat_map(|l| &l.sets)
-                    .flat_map(|t| [t.line2.clone(), t.line1.clone()])
+                    .flat_map(|t| t.paths().cloned())
+                    .filter(|path| !path.is_empty())
                     .collect::<std::collections::HashSet<_>>();
                 self.metadata.retain(|key, _| paths.contains(key));
+                self.graphs.retain(|key, _| paths.contains(key));
                 let pending = paths
                     .into_iter()
                     .filter(|key| !self.metadata.contains_key(key))
@@ -274,21 +338,31 @@ impl Player {
                     self.list = next.active_list.clone()
                 }
                 self.first = false;
-                let changed = next.active_set != self.state.active_set;
+                let changed = next.active_set != self.state.active_set
+                    || next.active_list != self.state.active_list;
                 if changed {
-                    self.levels = [[0.; 24]; 2];
+                    self.levels.clear();
                     self.seek_task = None
                 }
                 if !next.error.is_empty() && (changed || self.state.error != next.error) {
                     w.push_notification(Notification::error(next.error.clone()), cx)
                 }
                 if next.duration > 0
-                    && next.line1_frames != next.line2_frames
+                    && (next.line1_frames != next.line2_frames
+                        || next
+                            .extra_frames
+                            .iter()
+                            .any(|&n| n > 0 && n != next.line1_frames))
                     && (changed
                         || next.line1_frames != self.state.line1_frames
-                        || next.line2_frames != self.state.line2_frames)
+                        || next.line2_frames != self.state.line2_frames
+                        || next.extra_frames != self.state.extra_frames)
                 {
-                    let line = if next.line1_frames < next.line2_frames {
+                    let line = if let Some(i) =
+                        next.extra_frames.iter().position(|&n| n == next.duration)
+                    {
+                        i + 3
+                    } else if next.line1_frames < next.line2_frames {
                         1
                     } else {
                         2
@@ -302,21 +376,41 @@ impl Player {
                         cx,
                     )
                 }
+                let job = &next.balance_job;
+                if job.mode != self.state.balance_job.mode {
+                    self.seek_task = None;
+                    self.levels.clear();
+                }
                 if self.seek_task.is_none() {
+                    let (position, duration) = if job.preview() {
+                        (job.position, job.duration)
+                    } else {
+                        (next.position, next.duration)
+                    };
                     self.seek.update(cx, |slider, cx| {
-                        slider.set_value(next.position as f32 / next.duration.max(1) as f32, w, cx)
+                        slider.set_value(position as f32 / duration.max(1) as f32, w, cx)
                     });
                 }
-                if !next.playing {
-                    self.levels = [[0.; 24]; 2];
+                if !next.playing && !job.preview() {
+                    self.levels.clear();
                 }
-                for (history, peak) in self
-                    .levels
-                    .iter_mut()
-                    .zip([next.line1_peak, next.line2_peak])
-                {
+                self.levels.resize(2 + next.extra_peaks.len(), [0.; 24]);
+                for (line, history) in self.levels.iter_mut().enumerate() {
+                    let peak = if job.preview() {
+                        if line == job.output && !job.paused {
+                            job.peak
+                        } else {
+                            0.
+                        }
+                    } else {
+                        match line {
+                            0 => next.line1_peak,
+                            1 => next.line2_peak,
+                            _ => next.extra_peaks[line - 2],
+                        }
+                    };
                     history.rotate_left(1);
-                    history[23] = if next.playing {
+                    history[23] = if next.playing || job.preview() {
                         (1. + peak.log10() / 3.).clamp(0., 1.)
                     } else {
                         0.
@@ -347,36 +441,17 @@ fn main() {
         .run(move |cx| {
             gpui_component::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            let theme = Theme::global_mut(cx);
-            theme.font_family = "Segoe UI".into();
-            let colors = &mut theme.colors;
-            colors.background = rgb(0x0b0b0b).into();
-            colors.foreground = rgb(0xfafafa).into();
-            colors.popover = rgb(0x141414).into();
-            colors.border = rgba(0x50505066).into();
-            colors.secondary = rgb(0x171717).into();
-            colors.muted = rgb(0x262626).into();
-            colors.accent = rgb(0x292929).into();
-            colors.primary = rgb(0xfafafa).into();
-            use windows::UI::ViewManagement::{UIColorType, UISettings};
-            if let Ok(c) =
-                UISettings::new().and_then(|s| s.GetColorValue(UIColorType::AccentLight2))
-            {
-                colors.primary = rgb(u32::from_be_bytes([0, c.R, c.G, c.B])).into();
-            }
-            colors.primary_hover = colors.primary.opacity(0.9);
-            colors.primary_active = colors.primary.opacity(0.8);
-            colors.primary_foreground = black();
-            colors.slider_bar = colors.primary;
-            colors.slider_thumb = colors.primary;
+            view::material::apply(Theme::global_mut(cx));
             cx.on_window_closed(|cx| cx.quit()).detach();
+            let mut initial = size(px(1320.), px(760.));
+            if let Some(display) = cx.primary_display() {
+                let screen = display.bounds().size;
+                initial.width = initial.width.min(screen.width * 0.94);
+                initial.height = initial.height.min(screen.height * 0.86);
+            }
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1120.), px(710.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(720.), px(460.))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+                window_min_size: Some(size(px(680.), px(490.))),
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {

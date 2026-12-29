@@ -9,7 +9,7 @@
 namespace splitter {
     using Microsoft::WRL::ComPtr;
 
-    static void check(HRESULT result) {
+    static void check(const HRESULT result) {
         if (FAILED(result))
             throw std::runtime_error("Windows could not decode this audio. Check the codec or use an unprotected file.");
     }
