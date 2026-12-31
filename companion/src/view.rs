@@ -1021,7 +1021,6 @@ impl Player {
                         .disabled(
                             (!pause && cmd.is_none())
                                 || self.state.loading
-                                || (!active && self.state.playing)
                                 || !self.state.balance.is_empty(),
                         )
                         .child(player::play_icon(pause, 18., cx.theme().primary_foreground))

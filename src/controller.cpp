@@ -56,7 +56,7 @@ namespace {
                 else
                     routes.input.reset(obs_source_get_ref(source));
             }
-            if (strcmp(id, "wasapi_output_capture") == 0) {
+            if (strcmp(id, "wasapi_output_capture") == 0 && !obs_source_muted(source)) {
                 auto *settings = obs_source_get_settings(source);
                 auto output = QString::fromUtf8(obs_data_get_string(settings, "device_id"));
                 obs_data_release(settings);
@@ -259,7 +259,7 @@ namespace {
             }
             obs_enum_sources(Routes::inspect, &routes);
             if (!routes.conflict.isEmpty()) {
-                stop("Output captured by “" + routes.conflict + "”. Disable that capture or change its device.");
+                stop("Output captured by “" + routes.conflict + "”. Mute that capture or change its device.");
                 return false;
             }
             if (preview)
@@ -682,9 +682,11 @@ namespace {
                 balanceTick();
                 return;
             }
-            // The controller, not the UI's last snapshot, owns the live guard.
-            if ((opened || afterLoad != StartMode::Queued) &&
-                (op == "select" || op == "next" || op == "previous" ||
+            // Only explicit playback commands may replace a live set. A delayed
+            // click-to-cue from the companion must never silence it.
+            const bool live = opened || afterLoad != StartMode::Queued;
+            if (live &&
+                ((op == "select" && !msg["play"].toBool()) ||
                  (op == "deleteList" && listId == activeList) ||
                  ((op == "deleteSet" || op == "saveSet") && id == activeSet))) {
                 error = "Pause playback before changing the live set.";
@@ -730,7 +732,7 @@ namespace {
             } else if (op == "pause") {
                 stop();
             } else if (op == "next" || op == "previous") {
-                step(op == "next" ? 1 : -1);
+                step(op == "next" ? 1 : -1, live ? StartMode::Explicit : StartMode::Queued);
             } else if (op == "seek" && activeSet == id && transport.songs.frames()) {
                 const bool resume = opened;
                 stop();

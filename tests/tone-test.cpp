@@ -340,6 +340,58 @@ int main(int argc, char **argv)
 		request({{"op", "move"}, {"id", firstId}, {"target", active}});
 		if (read()["lists"].toArray() != original)
 			return 43;
+		// Two commands in one pipe write cycle exercise switching while a live
+		// start is pending, before WASAPI is opened. A silent cue must not win.
+		request({{"op","select"},{"id",firstId},{"play",true}});
+		request({{"op","next"},{"id",firstId}});
+		if (read("state", 1, active)["error"] != "Select a headphone device first.")
+			return 50;
+		request({{"op","select"},{"id",lastId},{"play",true}});
+		request({{"op","previous"},{"id",lastId}});
+		request({{"op","select"},{"id",firstId},{"play",true}});
+		request({{"op","select"},{"id",lastId}});
+		if (read("state", 1, firstId)["error"] != "Select a headphone device first.")
+			return 51;
+
+		// Use a libobs source with the same device settings as Desktop Audio.
+		// No live Line 1 source exists, so a passed capture check cannot play sound.
+		obs_source_info captureInfo{};
+		captureInfo.id = "wasapi_output_capture";
+		captureInfo.type = OBS_SOURCE_TYPE_INPUT;
+		captureInfo.output_flags = OBS_SOURCE_AUDIO;
+		captureInfo.get_name = [](void *) { return "Test desktop capture"; };
+		captureInfo.create = [](obs_data_t *, obs_source_t *s) -> void * { return s; };
+		captureInfo.destroy = [](void *) {};
+		obs_register_source(&captureInfo);
+		const auto device = reopened["devices"].toArray().first().toObject()["id"].toString();
+		auto *settings = obs_data_create();
+		obs_data_set_string(settings, "device_id", qUtf8Printable(device));
+		auto *desktop = obs_source_create(captureInfo.id, "Desktop Audio", settings, nullptr);
+		obs_data_release(settings);
+		if (!desktop)
+			return 52;
+		request({{"op","device"},{"output",1},{"id",device}});
+		read();
+		for (bool muted : {false,true,false}) {
+			obs_source_set_muted(desktop, muted);
+			request({{"op","play"},{"id",firstId}});
+			// A periodic state may already be queued. Mark the command boundary
+			// by toggling autoplay after each play request (initially off).
+			request({{"op","autoplay"},{"enabled",!muted}});
+			QJsonObject state;
+			for (int attempt = 0; attempt < 10; ++attempt) {
+				state = read("state");
+				if (state.isEmpty() || state["autoplay"].toBool() != muted)
+					break;
+			}
+			const auto message = state["error"].toString();
+			if (state["autoplay"].toBool() == muted || !message.contains(muted ? "one active StarSplitter" : "Desktop Audio")) {
+				printf("Mute=%d: %s\n", int(muted), qUtf8Printable(message));
+				return 53;
+			}
+		}
+		obs_source_release(desktop);
+		printf("Manual switching and Desktop Audio mute/unmute guard OK\n");
 		socket.abort();
 		shutdownController();
 		printf("Masterlist, membership, drag reorder, trims, auto-balance, Line 3 and missing files OK\n");

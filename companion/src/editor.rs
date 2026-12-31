@@ -33,7 +33,45 @@ pub fn filename(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or_default()
 }
 
-fn file_input(idx: usize, lyrics: bool, field: &Entity<String>, cx: &App) -> Div {
+#[derive(Default)]
+struct FileChoice {
+    path: String,
+    length: Option<String>,
+}
+
+fn measure_file(field: WeakEntity<FileChoice>, path: String, window: &mut Window, cx: &mut App) {
+    if path.is_empty() {
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            let file = path.clone();
+            let duration = cx
+                .background_executor()
+                .spawn(async move { crate::media::read(&file).duration })
+                .await;
+            let _ = field.update_in(cx, |choice, window, _| {
+                if choice.path == path {
+                    choice.length = Some(
+                        duration
+                            .map(|d| {
+                                format!(
+                                    "{}:{:02}.{:03}",
+                                    d.as_secs() / 60,
+                                    d.as_secs() % 60,
+                                    d.subsec_millis()
+                                )
+                            })
+                            .unwrap_or_else(|| "Unknown".into()),
+                    );
+                    window.refresh();
+                }
+            });
+        })
+        .detach();
+}
+
+fn file_input(idx: usize, lyrics: bool, field: &Entity<FileChoice>, cx: &App) -> Div {
     let label = if lyrics {
         "Lyrics".to_owned()
     } else {
@@ -46,7 +84,8 @@ fn file_input(idx: usize, lyrics: bool, field: &Entity<String>, cx: &App) -> Div
         _ => format!("Output {idx}"),
     };
     let title = format!("{label} · {route}");
-    let name = filename(field.read(cx)).to_owned();
+    let name = filename(&field.read(cx).path).to_owned();
+    let length = field.read(cx).length.clone();
     let selected = !name.is_empty();
     let clear = field.clone();
     let field = field.downgrade();
@@ -71,9 +110,12 @@ fn file_input(idx: usize, lyrics: bool, field: &Entity<String>, cx: &App) -> Div
                 .spawn(cx, async move |cx| {
                     if let Some(file) = picker.pick_file().await {
                         let path = file.path().to_string_lossy().into_owned();
-                        let _ = field.update_in(cx, |value, window, _| {
-                            *value = path;
+                        let _ = field.update_in(cx, |value, window, cx| {
+                            *value = FileChoice { path, length: None };
                             window.refresh();
+                            if !lyrics {
+                                measure_file(cx.weak_entity(), value.path.clone(), window, cx);
+                            }
                         });
                     }
                 })
@@ -124,7 +166,7 @@ fn file_input(idx: usize, lyrics: bool, field: &Entity<String>, cx: &App) -> Div
                             let clear = clear.clone();
                             menu.item(PopupMenuItem::new("Remove file").on_click(
                                 move |_, w, cx| {
-                                    clear.update(cx, |value, _| value.clear());
+                                    clear.update(cx, |value, _| *value = FileChoice::default());
                                     w.refresh();
                                 },
                             ))
@@ -135,6 +177,15 @@ fn file_input(idx: usize, lyrics: bool, field: &Entity<String>, cx: &App) -> Div
                     }
                 }),
         )
+        .when(selected && !lyrics, |r| {
+            r.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .text_color(cx.theme().primary)
+                    .child(length.unwrap_or_else(|| "…".into())),
+            )
+        })
         .child(browse)
 }
 
@@ -162,13 +213,21 @@ pub fn edit(
             .default_value(name)
     });
     let files = track.map(|t| {
+        let lines = t.extra.len() + 2;
         (
             t.id,
             [t.line1, t.line2]
                 .into_iter()
                 .chain(t.extra)
                 .chain([t.lyrics])
-                .map(|path| cx.new(|_| path))
+                .enumerate()
+                .map(|(i, path)| {
+                    let field = cx.new(|_| FileChoice { path, length: None });
+                    if i < lines {
+                        measure_file(field.downgrade(), field.read(cx).path.clone(), window, cx);
+                    }
+                    field
+                })
                 .collect::<Vec<_>>(),
         )
     });
@@ -200,7 +259,7 @@ pub fn edit(
                     return false
                 }
                 let cmd=if let Some((id,paths))=&files{
-                    let values=paths.iter().map(|p|p.read(cx).clone()).collect::<Vec<_>>();
+                    let values=paths.iter().map(|p|p.read(cx).path.clone()).collect::<Vec<_>>();
                     let [a,b,extra @ ..,lyrics]=values.as_slice() else{return false};
                     if a.eq_ignore_ascii_case(&b)|| ![&a,&b].iter().all(|p|std::path::Path::new(p).is_file()){
                         window.push_notification(Notification::warning("Choose two different, accessible audio files."),cx);

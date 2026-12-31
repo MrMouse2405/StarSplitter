@@ -91,6 +91,43 @@ pub struct State {
     pub extra_peaks: Vec<f32>,
     pub error: String,
 }
+
+impl State {
+    pub fn length_mismatch(&self) -> Option<(usize, u32)> {
+        // MP3/AAC padding and resampling can add a few frames to matched exports.
+        const TOLERANCE: u32 = 48_000 / 10;
+        let lengths = [self.line1_frames, self.line2_frames]
+            .into_iter()
+            .chain(self.extra_frames.iter().copied());
+        let longest = lengths.clone().max()?;
+        let difference = longest.saturating_sub(self.duration);
+        let first = lengths
+            .enumerate()
+            .find(|(_, frames)| *frames == self.duration)?
+            .0;
+        (difference > TOLERANCE).then_some((first + 1, difference))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::State;
+
+    #[test]
+    fn ignore_codec_padding_but_report_a_short_optional_line() {
+        let mut state = State {
+            line1_frames: 144000,
+            line2_frames: 146006,
+            duration: 144000,
+            extra_frames: vec![0, 145408],
+            ..Default::default()
+        };
+        assert_eq!(state.length_mismatch(), None);
+        state.extra_frames[1] = 120000;
+        state.duration = 120000;
+        assert_eq!(state.length_mismatch(), Some((4, 26006)));
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {

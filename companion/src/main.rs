@@ -348,29 +348,16 @@ impl Player {
                     w.push_notification(Notification::error(next.error.clone()), cx)
                 }
                 if next.duration > 0
-                    && (next.line1_frames != next.line2_frames
-                        || next
-                            .extra_frames
-                            .iter()
-                            .any(|&n| n > 0 && n != next.line1_frames))
                     && (changed
                         || next.line1_frames != self.state.line1_frames
                         || next.line2_frames != self.state.line2_frames
                         || next.extra_frames != self.state.extra_frames)
+                    && let Some((line, difference)) = next.length_mismatch()
                 {
-                    let line = if let Some(i) =
-                        next.extra_frames.iter().position(|&n| n == next.duration)
-                    {
-                        i + 3
-                    } else if next.line1_frames < next.line2_frames {
-                        1
-                    } else {
-                        2
-                    };
                     w.push_notification(
                         Notification::warning(format!(
-                            "Playback ends with Line {line} at {}.",
-                            clock(next.duration)
+                            "Playback ends with Line {line} at {}. The longest file is {:.2} s longer.",
+                            clock(next.duration), difference as f64 / 48_000.
                         ))
                         .title("Different File Lengths"),
                         cx,

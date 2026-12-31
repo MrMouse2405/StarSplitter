@@ -36,8 +36,7 @@ including the saved headphone selection. Audio and lyrics files are untouched.
    a third file. Keep all device outputs out of OBS Desktop Audio.
 5. Click a set to load it silently. Check the title and **Queued** status in the
    bottom bar, then press **Play**. The bottom transport controls the loaded
-   set even while you browse another playlist. Pause before changing sets or
-   headphone devices.
+   set even while you browse another playlist. Pause before changing output devices.
 
 ## Lyrics
 
@@ -108,8 +107,10 @@ are available in the set menu. By default, OBS queues the next set at 0:00 and w
 for **Play**. Enable **Autoplay** beside **Lyrics** to play the next set
 automatically. This setting lasts until
 OBS exits, even if you close the companion. Playback stops after the last set.
-Previous and Next always queue silently. While playing, row clicks and double-clicks
-cannot switch sets, and OBS blocks edits or deletion of the live set.
+Previous and Next keep playing when used during playback and queue silently
+when paused. Use **⋮ → Play from Start** to switch directly to a set.
+While playing, ordinary row clicks and double-clicks cannot switch sets,
+and OBS blocks edits or deletion of the live set.
 
 If an assigned audio file is moved or deleted, StarSplitter removes the set from
 all playlists and shows a **Missing Track Files** warning. Restoring the
@@ -129,13 +130,16 @@ Both paths produce 48 kHz stereo floats in memory (about 44 MiB per minute
 for the pair). Lossy encoders can add leading or trailing padding; use matched
 WAV or FLAC exports when exact musical alignment matters.
 Each file can be up to 20 minutes. Playback ends at the shortest file.
-If durations differ, a temporary notification identifies which file ends first.
+The set editor shows file durations from metadata down to milliseconds.
+If decoded lengths differ by more than 100 ms, a temporary notification
+identifies which line ends first and how much longer the longest file is.
 Hover to keep a notification open or dismiss it with the close button. The meters
 show the active set's signal levels before OBS mixer and headphone volume adjustments.
 
 The plugin checks standard WASAPI output captures before playback and every
-100 ms during playback, including Windows' default endpoint. It blocks
-matching devices even if muted. Keep routing fixed during recording:
+100 ms during playback, including Windows' default endpoint. Muted Desktop
+Audio is allowed. Unmuting a matching capture stops playback at the next check.
+Keep routing fixed during recording:
 third-party virtual mixers, app capture of OBS, and mic bleed can still
 recapture Line 2. Verify your real setup with a short recording first.
 

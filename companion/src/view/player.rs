@@ -231,7 +231,7 @@ impl Player {
                     .disabled(!controls || frame == job.position)
                     .on_click(cx.listener(move |this, _, _, _| this.send(command.clone())));
             }
-            let disabled = disabled || state.playing || state.loading || busy;
+            let disabled = disabled || state.loading || busy;
             let tx = self.tx.clone();
             let active_id = state.active_set.clone();
             Button::new(id)
@@ -378,7 +378,11 @@ impl Player {
                         .gap_2()
                         .child(skip(
                             "previous",
-                            "Queue Previous Set",
+                            if state.playing {
+                                "Play Previous Set"
+                            } else {
+                                "Queue Previous Set"
+                            },
                             idx.unwrap_or(0) == 0,
                         ))
                         .child(
@@ -402,7 +406,11 @@ impl Player {
                         )
                         .child(skip(
                             "next",
-                            "Queue Next Set",
+                            if state.playing {
+                                "Play Next Set"
+                            } else {
+                                "Queue Next Set"
+                            },
                             !active.zip(idx).is_some_and(|(l, i)| i + 1 < l.sets.len()),
                         )),
                 )
